@@ -39,14 +39,14 @@ export default function ExerciseProgressChart({ workouts, exercises }: ExerciseP
         const exerciseLog = w.exercises.find((e) => e.exerciseId === selectedExerciseId);
         if (!exerciseLog) return null;
 
-        let maxWeight = 0;
+        let maxScore = 0;
         let bestSet = { weight: 0, reps: 0 };
 
         exerciseLog.sets.forEach((s) => {
-            if (s.weight > maxWeight) {
-                maxWeight = s.weight;
-                bestSet = s;
-            } else if (s.weight === maxWeight && s.reps > bestSet.reps) {
+            // Formula: weight + (reps / 10)
+            const score = s.weight + (s.reps / 10);
+            if (score > maxScore) {
+                maxScore = score;
                 bestSet = s;
             }
         });
@@ -54,17 +54,15 @@ export default function ExerciseProgressChart({ workouts, exercises }: ExerciseP
         return {
           date: w.date,
           dateStr: format(new Date(w.date), "d MMM", { locale: ru }),
-          weight: maxWeight,
+          weight: Number(maxScore.toFixed(1)),
           reps: bestSet.reps,
-          details: `${maxWeight} кг × ${bestSet.reps}`
+          details: `${bestSet.weight} кг × ${bestSet.reps}`
         };
       }).filter((item): item is NonNullable<typeof item> => item !== null);
     } else if (viewMode === 'month') {
-        // Group by month and calculate average max weight
-        // We can show all history or just current year? 
-        // Let's show all history grouped by month
+        // Group by month and calculate MAX score (best performance of the month)
         
-        const monthlyData = new Map<string, { totalWeight: number, count: number, date: number }>();
+        const monthlyData = new Map<string, { maxScore: number, date: number }>();
 
         relevantWorkouts.forEach(w => {
             const date = new Date(w.date);
@@ -73,34 +71,36 @@ export default function ExerciseProgressChart({ workouts, exercises }: ExerciseP
             const exerciseLog = w.exercises.find((e) => e.exerciseId === selectedExerciseId);
             if (!exerciseLog) return;
 
-            let maxWeight = 0;
+            let maxScore = 0;
             exerciseLog.sets.forEach(s => {
-                if (s.weight > maxWeight) maxWeight = s.weight;
+                const score = s.weight + (s.reps / 10);
+                if (score > maxScore) maxScore = score;
             });
 
-            const current = monthlyData.get(key) || { totalWeight: 0, count: 0, date: w.date };
-            monthlyData.set(key, {
-                totalWeight: current.totalWeight + maxWeight,
-                count: current.count + 1,
-                date: w.date // Keep last date for sorting/formatting if needed
-            });
+            const current = monthlyData.get(key);
+            if (!current || maxScore > current.maxScore) {
+                monthlyData.set(key, {
+                    maxScore: maxScore,
+                    date: w.date
+                });
+            }
         });
 
         return Array.from(monthlyData.entries()).map(([key, val]) => {
-            const avgWeight = Math.round(val.totalWeight / val.count);
+            const bestScore = Number(val.maxScore.toFixed(1));
             const dateObj = new Date(key + "-01");
             return {
                 date: dateObj.getTime(),
                 dateStr: format(dateObj, "MMM yyyy", { locale: ru }),
-                weight: avgWeight,
-                reps: 0, // Not relevant for average
-                details: `Средний: ${avgWeight} кг`
+                weight: bestScore,
+                reps: 0, 
+                details: `Лучший: ${bestScore}`
             };
         }).sort((a, b) => a.date - b.date);
 
     } else {
-        // Year view
-        const yearlyData = new Map<string, { totalWeight: number, count: number, date: number }>();
+        // Year view - MAX score
+        const yearlyData = new Map<string, { maxScore: number, date: number }>();
 
         relevantWorkouts.forEach(w => {
             const date = new Date(w.date);
@@ -109,27 +109,29 @@ export default function ExerciseProgressChart({ workouts, exercises }: ExerciseP
             const exerciseLog = w.exercises.find((e) => e.exerciseId === selectedExerciseId);
             if (!exerciseLog) return;
 
-            let maxWeight = 0;
+            let maxScore = 0;
             exerciseLog.sets.forEach(s => {
-                if (s.weight > maxWeight) maxWeight = s.weight;
+                const score = s.weight + (s.reps / 10);
+                if (score > maxScore) maxScore = score;
             });
 
-            const current = yearlyData.get(key) || { totalWeight: 0, count: 0, date: w.date };
-            yearlyData.set(key, {
-                totalWeight: current.totalWeight + maxWeight,
-                count: current.count + 1,
-                date: w.date
-            });
+            const current = yearlyData.get(key);
+            if (!current || maxScore > current.maxScore) {
+                yearlyData.set(key, {
+                    maxScore: maxScore,
+                    date: w.date
+                });
+            }
         });
 
         return Array.from(yearlyData.entries()).map(([key, val]) => {
-            const avgWeight = Math.round(val.totalWeight / val.count);
+            const bestScore = Number(val.maxScore.toFixed(1));
             return {
                 date: val.date,
                 dateStr: key,
-                weight: avgWeight,
+                weight: bestScore,
                 reps: 0,
-                details: `Средний: ${avgWeight} кг`
+                details: `Лучший: ${bestScore}`
             };
         }).sort((a, b) => a.date - b.date);
     }

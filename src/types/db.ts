@@ -4,6 +4,8 @@ export interface Exercise {
   id: string;
   name: string;
   defaultSets: number;
+  isSystem?: boolean; // Cannot be deleted
+  isDisabled?: boolean; // Hidden from selection
 }
 
 export interface WorkoutSet {
@@ -50,6 +52,7 @@ export interface WorkoutTemplate {
 export interface ActivityFeedItem {
   id: string;
   userId: string;
+  workoutId?: string; // Link to source workout
   nickname: string;
   templateName: string;
   totalVolume: number;
@@ -77,9 +80,12 @@ export interface UserProfile {
 export interface PublicStat {
   userId: string;
   displayName: string;
+  photoURL?: string;
   totalWorkouts: number;
   totalVolume: number;
   lastActivity: number;
-  maxWeight?: number;
+  maxWeight?: number; // Global max weight (legacy or overall)
   maxWeightExercise?: string;
+  // Map of exerciseId -> maxWeight for specific standard exercises
+  exerciseStats?: Record<string, number>;
 }

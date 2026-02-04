@@ -69,10 +69,15 @@ export default function FeedPage() {
               className="bg-card border rounded-xl p-4 shadow-sm flex flex-col gap-2"
             >
               <Link href={`/profile/${item.userId}`} className="flex items-center gap-3 hover:opacity-80 transition-opacity">
-                <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden shrink-0">
-                  <span className="text-lg font-bold text-primary">
-                    {item.nickname.charAt(0).toUpperCase()}
-                  </span>
+                <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden shrink-0 border">
+                  {item.photoURL ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={item.photoURL} alt={item.nickname} className="w-full h-full object-cover" />
+                  ) : (
+                    <span className="text-lg font-bold text-primary">
+                      {item.nickname.charAt(0).toUpperCase()}
+                    </span>
+                  )}
                 </div>
                 <div>
                   <div className="font-semibold text-sm">

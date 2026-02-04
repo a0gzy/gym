@@ -31,6 +31,7 @@ const EXERCISES = "exercises";
 const TEMPLATES = "templates";
 const PUBLIC_STATS = "public_stats";
 const ACTIVITY_FEED = "activity_feed";
+const SYSTEM_EXERCISES = "system_exercises";
 
 // --- Activity Feed ---
 export const getActivityFeed = async (limitCount = 30): Promise<ActivityFeedItem[]> => {
@@ -44,9 +45,19 @@ export const getActivityFeed = async (limitCount = 30): Promise<ActivityFeedItem
 };
 
 export const addActivityFeedItem = async (item: Omit<ActivityFeedItem, 'id'>) => {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { photoURL, ...cleanItem } = item;
-  await addDoc(collection(db, ACTIVITY_FEED), cleanItem);
+  // Check if there is already an item for this workout
+  if (item.workoutId) {
+      const q = query(collection(db, ACTIVITY_FEED), where("workoutId", "==", item.workoutId), limit(1));
+      const snapshot = await getDocs(q);
+      
+      if (!snapshot.empty) {
+          const docId = snapshot.docs[0].id;
+          await setDoc(doc(db, ACTIVITY_FEED, docId), item, { merge: true });
+          return;
+      }
+  }
+  
+  await addDoc(collection(db, ACTIVITY_FEED), item);
 };
 
 export const deleteActivityFeedItem = async (itemId: string) => {
@@ -80,10 +91,56 @@ export const saveUserProfile = async (userId: string, profile: Partial<UserProfi
 };
 
 // --- Exercises ---
+
+import { STANDARD_EXERCISES } from "./constants";
+
+export { STANDARD_EXERCISES }; // Re-export for Admin page
+
+export const getSystemExercises = async (): Promise<Exercise[]> => {
+    try {
+        const snapshot = await getDocs(collection(db, SYSTEM_EXERCISES));
+        if (snapshot.empty) return [];
+        return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Exercise));
+    } catch (e) {
+        console.error("Failed to fetch system exercises", e);
+        return [];
+    }
+};
+
+export const saveSystemExercise = async (exercise: Exercise) => {
+    await setDoc(doc(db, SYSTEM_EXERCISES, exercise.id), exercise);
+};
+
+export const deleteSystemExercise = async (id: string) => {
+    await deleteDoc(doc(db, SYSTEM_EXERCISES, id));
+};
+
 export const getExercises = async (userId: string): Promise<Exercise[]> => {
     const q = query(collection(db, USERS, userId, EXERCISES));
-    const snapshot = await getDocs(q);
-    return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Exercise));
+    
+    // Fetch user and system exercises in parallel
+    const [userSnap, systemExs] = await Promise.all([
+        getDocs(q),
+        getSystemExercises()
+    ]);
+    
+    const userExercises = userSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Exercise));
+    
+    // Merge: User exercises + System exercises (from DB)
+    // If system exercise is in DB, use it. 
+    // We NO LONGER fallback to hardcoded list automatically to force DB usage
+    // (unless DB is empty? No, user requested removal).
+    
+    const combined = [...userExercises];
+    
+    systemExs.forEach(std => {
+        const existing = combined.find(e => e.id === std.id);
+        if (!existing) {
+            combined.push(std as Exercise);
+        }
+    });
+    
+    return combined.filter(e => !e.isDisabled);
 };
 
 export const addExercise = async (userId: string, exercise: Omit<Exercise, 'id'>) => {
@@ -92,11 +149,21 @@ export const addExercise = async (userId: string, exercise: Omit<Exercise, 'id'>
 };
 
 export const updateExercise = async (userId: string, exerciseId: string, data: Partial<Exercise>) => {
+    // If it's a standard exercise, we must save it to user's collection first if it doesn't exist
+    // But simplified: we just write to user's collection. 
+    // Firestore will create the document if ID matches standard ID.
     await setDoc(doc(db, USERS, userId, EXERCISES, exerciseId), data, { merge: true });
 };
 
 export const deleteExercise = async (userId: string, exerciseId: string) => {
-    await deleteDoc(doc(db, USERS, userId, EXERCISES, exerciseId));
+    // Check if system
+    const isSystem = STANDARD_EXERCISES.some(e => e.id === exerciseId);
+    if (isSystem) {
+        // Soft delete (disable)
+        await setDoc(doc(db, USERS, userId, EXERCISES, exerciseId), { isDisabled: true }, { merge: true });
+    } else {
+        await deleteDoc(doc(db, USERS, userId, EXERCISES, exerciseId));
+    }
 };
 
 // --- Templates ---
@@ -159,16 +226,16 @@ export const saveSchedule = async (userId: string, schedule: WeeklySchedule) => 
 };
 
 // --- Workouts ---
-export const getTodayWorkout = async (userId: string): Promise<WorkoutSession | null> => {
-    const today = new Date();
-    today.setHours(0,0,0,0);
-    const start = today.getTime();
-    const end = start + 86400000;
+export const getWorkoutByDate = async (userId: string, date: Date): Promise<WorkoutSession | null> => {
+    const start = new Date(date);
+    start.setHours(0,0,0,0);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
     
     const q = query(
         collection(db, USERS, userId, WORKOUTS), 
-        where("date", ">=", start),
-        where("date", "<", end),
+        where("date", ">=", start.getTime()),
+        where("date", "<", end.getTime()),
         limit(1)
     );
     
@@ -177,6 +244,10 @@ export const getTodayWorkout = async (userId: string): Promise<WorkoutSession | 
         return { id: snapshot.docs[0].id, ...snapshot.docs[0].data() } as WorkoutSession;
     }
     return null;
+};
+
+export const getTodayWorkout = async (userId: string): Promise<WorkoutSession | null> => {
+    return getWorkoutByDate(userId, new Date());
 };
 
 export const saveWorkout = async (userId: string, session: WorkoutSession, userProfile?: { displayName?: string, photoURL?: string }) => {
@@ -209,11 +280,20 @@ export const saveWorkout = async (userId: string, session: WorkoutSession, userP
   // Calculate session max weight
   let sessionMaxWeight = 0;
   let sessionMaxExercise = "";
+  
+  // Track best lifts for specific exercises
+  const sessionExerciseStats: Record<string, number> = {};
+
   session.exercises.forEach(e => {
     e.sets.forEach(s => {
       if (s.weight > sessionMaxWeight) {
         sessionMaxWeight = s.weight;
         sessionMaxExercise = e.exerciseName;
+      }
+      
+      // Update specific exercise stat
+      if (s.weight > (sessionExerciseStats[e.exerciseId] || 0)) {
+          sessionExerciseStats[e.exerciseId] = s.weight;
       }
     });
   });
@@ -221,38 +301,71 @@ export const saveWorkout = async (userId: string, session: WorkoutSession, userP
   const publicStatRef = doc(db, PUBLIC_STATS, userId);
   
   // Need to check if this is a new personal best
-  // We can do this optimistically or read first. Reading is safer.
-  // Note: This adds a read operation.
-  let updateMax = false;
-  if (sessionMaxWeight > 0) {
-      const pStatSnap = await getDoc(publicStatRef);
-      if (pStatSnap.exists()) {
-          const currMax = pStatSnap.data().maxWeight || 0;
-          if (sessionMaxWeight > currMax) {
-              updateMax = true;
-          }
-      } else {
-          updateMax = true; // First workout
-      }
-  }
-
+  const pStatSnap = await getDoc(publicStatRef);
+  const currentData = pStatSnap.exists() ? pStatSnap.data() as PublicStat : null;
+  
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const statUpdate: any = {
       userId,
       lastActivity: session.date
   };
 
+  let updateMax = false;
+  // Prepare to update exercise stats map directly - fetch current map or empty
+  const finalExerciseStats = { ...(currentData?.exerciseStats || {}) };
+  let hasNewStats = false;
+
+  if (sessionMaxWeight > 0) {
+      // Global max check
+      const currMax = currentData?.maxWeight || 0;
+      if (sessionMaxWeight > currMax) {
+          updateMax = true;
+      }
+      
+      // Per-exercise max check
+      Object.entries(sessionExerciseStats).forEach(([exId, weight]) => {
+          // If new weight is greater than current best for this exercise
+          if (weight > (finalExerciseStats[exId] || 0)) {
+              finalExerciseStats[exId] = weight;
+              hasNewStats = true;
+          }
+      });
+  }
+
   if (userProfile?.displayName) statUpdate.displayName = userProfile.displayName;
   if (userProfile?.photoURL) statUpdate.photoURL = userProfile.photoURL;
 
+  // Handle Volume and Workout Count
   if (!isUpdate) {
       statUpdate.totalVolume = increment(session.totalVolume);
       statUpdate.totalWorkouts = increment(1);
+  } else {
+      // If update, we must calculate the difference in volume
+      try {
+          const oldWorkoutSnap = await getDoc(workoutRef);
+          if (oldWorkoutSnap.exists()) {
+              const oldWorkout = oldWorkoutSnap.data() as WorkoutSession;
+              const volumeDiff = session.totalVolume - (oldWorkout.totalVolume || 0);
+              if (volumeDiff !== 0) {
+                  statUpdate.totalVolume = increment(volumeDiff);
+              }
+          } else {
+              // Should not happen if isUpdate is true, but fallback
+              statUpdate.totalVolume = increment(session.totalVolume);
+          }
+      } catch (e) {
+          console.error("Error calculating volume difference", e);
+      }
   }
   
   if (updateMax) {
       statUpdate.maxWeight = sessionMaxWeight;
       statUpdate.maxWeightExercise = sessionMaxExercise;
+  }
+  
+  // Update exercise stats if any changes
+  if (hasNewStats) {
+      statUpdate.exerciseStats = finalExerciseStats;
   }
 
   batch.set(publicStatRef, statUpdate, { merge: true });
@@ -298,10 +411,14 @@ export const deleteWorkout = async (userId: string, workoutId: string) => {
   await batch.commit();
 };
 
+export const getAllUsers = async (): Promise<PublicStat[]> => {
+    // We use PublicStats because it lists all active users
+    const snapshot = await getDocs(collection(db, PUBLIC_STATS));
+    return snapshot.docs.map(doc => ({ userId: doc.id, ...doc.data() } as PublicStat));
+};
+
 export const getPublicStats = async (): Promise<PublicStat[]> => {
-    const q = query(collection(db, PUBLIC_STATS), orderBy("totalVolume", "desc"), limit(50));
-    const snapshot = await getDocs(q);
-    return snapshot.docs.map(doc => doc.data() as PublicStat);
+    return getAllUsers();
 };
 
 export const getPublicStat = async (userId: string): Promise<PublicStat | null> => {

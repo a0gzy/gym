@@ -2,8 +2,8 @@
 
 import { useState, useEffect } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import { getPublicStats } from "@/lib/db";
-import { PublicStat } from "@/types/db";
+import { getPublicStats, getSystemExercises } from "@/lib/db";
+import { PublicStat, Exercise } from "@/types/db";
 import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import { ru } from "date-fns/locale";
@@ -12,22 +12,40 @@ export default function CommunityPage() {
   const { user } = useAuth();
   const [stats, setStats] = useState<PublicStat[]>([]);
   const [loading, setLoading] = useState(true);
-  const [sortBy, setSortBy] = useState<"volume" | "workouts" | "strength">("volume");
+  const [sortBy, setSortBy] = useState<"volume" | "workouts" | "strength">("workouts");
+  const [systemExercises, setSystemExercises] = useState<Exercise[]>([]);
+  const [selectedExerciseId, setSelectedExerciseId] = useState<string>("");
 
-  const loadStats = async () => {
-    const data = await getPublicStats();
-    setStats(data);
-    setLoading(false);
+  const loadData = async () => {
+    try {
+      const [statsData, exercisesData] = await Promise.all([
+        getPublicStats(),
+        getSystemExercises()
+      ]);
+      setStats(statsData);
+      setSystemExercises(exercisesData);
+      
+      if (exercisesData.length > 0) {
+        setSelectedExerciseId(exercisesData[0].id);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
-    // eslint-disable-next-line
-    loadStats();
+    loadData();
   }, []);
 
   const sortedStats = [...stats].sort((a, b) => {
     if (sortBy === "volume") return b.totalVolume - a.totalVolume;
-    if (sortBy === "strength") return (b.maxWeight || 0) - (a.maxWeight || 0);
+    if (sortBy === "strength") {
+      const weightA = a.exerciseStats?.[selectedExerciseId] || 0;
+      const weightB = b.exerciseStats?.[selectedExerciseId] || 0;
+      return weightB - weightA;
+    }
     return b.totalWorkouts - a.totalWorkouts;
   });
 
@@ -40,19 +58,19 @@ export default function CommunityPage() {
       <div className="flex p-1 bg-secondary rounded-lg">
         <button
           className={`flex-1 py-1 text-xs font-medium rounded-md transition-all ${
-            sortBy === "volume" ? "bg-background shadow" : "text-muted-foreground"
-          }`}
-          onClick={() => setSortBy("volume")}
-        >
-          По объему
-        </button>
-        <button
-          className={`flex-1 py-1 text-xs font-medium rounded-md transition-all ${
             sortBy === "workouts" ? "bg-background shadow" : "text-muted-foreground"
           }`}
           onClick={() => setSortBy("workouts")}
         >
           По тренировкам
+        </button>
+        <button
+          className={`flex-1 py-1 text-xs font-medium rounded-md transition-all ${
+            sortBy === "volume" ? "bg-background shadow" : "text-muted-foreground"
+          }`}
+          onClick={() => setSortBy("volume")}
+        >
+          По объему
         </button>
         <button
           className={`flex-1 py-1 text-xs font-medium rounded-md transition-all ${
@@ -63,6 +81,22 @@ export default function CommunityPage() {
           По силе
         </button>
       </div>
+
+      {sortBy === "strength" && (
+        <select
+          value={selectedExerciseId}
+          onChange={(e) => setSelectedExerciseId(e.target.value)}
+          className="w-full p-2 border rounded-md bg-background text-foreground text-sm"
+        >
+          {systemExercises.length > 0 ? (
+            systemExercises.map(ex => (
+              <option key={ex.id} value={ex.id}>{ex.name}</option>
+            ))
+          ) : (
+            <option disabled>Нет системных упражнений</option>
+          )}
+        </select>
+      )}
 
       <div className="space-y-3">
         {sortedStats.map((stat, index) => (
@@ -102,10 +136,10 @@ export default function CommunityPage() {
               {sortBy === "strength" && (
                 <>
                   <div className="font-bold text-lg">
-                    {stat.maxWeight || 0} кг
+                    {stat.exerciseStats?.[selectedExerciseId] || 0} кг
                   </div>
                   <div className="text-xs text-muted-foreground truncate max-w-[100px]">
-                     {stat.maxWeightExercise || "-"}
+                     {systemExercises.find(e => e.id === selectedExerciseId)?.name || "Упражнение"}
                   </div>
                 </>
               )}

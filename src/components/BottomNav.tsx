@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Dumbbell, BarChart3, Settings, Trophy, Activity } from "lucide-react";
+import { useAuth } from "@/contexts/AuthContext";
+import { Dumbbell, BarChart3, Settings, Trophy, Activity, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export default function BottomNav() {
   const pathname = usePathname();
+  const { user } = useAuth();
 
   // Don't show on login page
   if (pathname === "/login") return null;
@@ -14,7 +16,7 @@ export default function BottomNav() {
   const navItems = [
     { href: "/", label: "Тренировка", icon: Dumbbell },
     { href: "/feed", label: "Лента", icon: Activity },
-    { href: "/history", label: "История", icon: BarChart3 },
+    { href: user ? `/profile/${user.uid}` : "/login", label: "Профиль", icon: User },
     { href: "/community", label: "Рейтинг", icon: Trophy },
     { href: "/settings", label: "Настройки", icon: Settings },
   ];

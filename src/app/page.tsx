@@ -4,22 +4,25 @@ import { useState, useEffect } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { format } from "date-fns";
 import { enUS, ru } from "date-fns/locale"; 
+import { DayPicker } from "react-day-picker";
+import "react-day-picker/style.css";
 import { 
+  getExercises,  
   getSchedule, 
+  getTemplates, 
   getTemplate, 
-  getTemplates,
-  getExercises, 
-  getLastSession, 
-  saveWorkout,
-  addActivityFeedItem,
+  saveWorkout, 
+  getTodayWorkout, 
+  getWorkoutByDate,
   getUserProfile,
-  getTodayWorkout
+  addActivityFeedItem,
+  getLastSession 
 } from "@/lib/db";
 import { Exercise, WorkoutSet, ExerciseLog, WorkoutTemplate } from "@/types/db";
 import ExerciseLogger from "@/components/logger/ExerciseLogger";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
-import { Check, Loader2, Plus, Search, X } from "lucide-react";
+import { Check, Loader2, Plus, Search, X, Calendar as CalendarIcon } from "lucide-react";
 
 export default function WorkoutPage() {
   const { user } = useAuth();
@@ -32,6 +35,10 @@ export default function WorkoutPage() {
   const [isRest, setIsRest] = useState(false);
   const [activeTemplate, setActiveTemplate] = useState<WorkoutTemplate | null>(null);
   const [editingWorkoutId, setEditingWorkoutId] = useState<string | null>(null);
+
+  // Date selection
+  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [showDatePicker, setShowDatePicker] = useState(false);
 
   // State for logging
   const [exercisesToLog, setExercisesToLog] = useState<{
@@ -75,14 +82,29 @@ export default function WorkoutPage() {
             setActiveTemplate(tmpl);
             // Convert template exercises to log format
             const sourceExercises = exercisesContext || allExercises;
-            const initialLogs = tmpl.exercises.map(e => {
+            
+            const initialLogs = await Promise.all(tmpl.exercises.map(async (e) => {
                 const exDef = sourceExercises.find(ex => ex.id === e.exerciseId);
+                // Default empty sets
+                let sets: WorkoutSet[] = Array(e.targetSets || 3).fill({ weight: 0, reps: 0 });
+                
+                // Try to load previous data
+                try {
+                   const lastData = await getLastSession(user.uid, e.exerciseId);
+                   if (lastData && lastData.sets && lastData.sets.length > 0) {
+                      sets = lastData.sets.map(s => ({ ...s }));
+                   }
+                } catch (err) {
+                   console.error(`Failed to load history for ${e.exerciseId}`, err);
+                }
+
                 return {
                     id: e.exerciseId,
                     name: exDef?.name || "Unknown",
-                    sets: Array(e.targetSets || 3).fill({ weight: 0, reps: 0 })
+                    sets
                 };
-            });
+            }));
+            
             setExercisesToLog(initialLogs);
         }
     } catch (e) {
@@ -164,6 +186,71 @@ export default function WorkoutPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
 
+  const handleDateSelect = async (date: Date | undefined) => {
+    if (!date || !user) return;
+    
+    const formatted = format(date, 'yyyy-MM-dd');
+    setSelectedDate(formatted);
+    setDateStr(format(date, "EEEE, d MMMM", { locale: ru }));
+    setShowDatePicker(false);
+
+    setLoading(true);
+    try {
+        const workout = await getWorkoutByDate(user.uid, date);
+        
+        if (workout) {
+             // Load existing workout
+             setEditingWorkoutId(workout.id);
+             
+             if (workout.templateId) {
+                 const tmpl = templates.find(t => t.id === workout.templateId);
+                 setActiveTemplate(tmpl || { id: workout.templateId, name: workout.type } as WorkoutTemplate);
+                 setSelectedTemplateId(workout.templateId);
+             } else {
+                 setActiveTemplate({ id: "custom", name: workout.type } as WorkoutTemplate);
+                 setSelectedTemplateId("Rest");
+             }
+             
+             setIsRest(false);
+             
+             const logs = workout.exercises.map(ex => ({
+                id: ex.exerciseId,
+                name: ex.exerciseName,
+                sets: ex.sets
+             }));
+             setExercisesToLog(logs);
+        } else {
+            // No workout for this day - Reset to clean state
+            setEditingWorkoutId(null);
+            setExercisesToLog([]);
+            setActiveTemplate(null);
+            setSelectedTemplateId("Rest");
+            setIsRest(true); 
+            
+            // Optional: check schedule for this specific day (day of week)
+            const dayKey = format(date, "EEE", { locale: enUS });
+            const schedule = await getSchedule(user.uid);
+            if (schedule && schedule.schedule && schedule.schedule[dayKey]) {
+                const scheduledId = schedule.schedule[dayKey];
+                if (scheduledId !== "Rest") {
+                    setSelectedTemplateId(scheduledId);
+                    setIsRest(false);
+                    // Load template but don't set activeTemplate yet until loaded?
+                    // Actually loadSession will handle it
+                    loadSession(scheduledId); 
+                    // Note: loadSession uses current state's activeTemplate/exercises? 
+                    // No, it fetches. But wait, loadSession uses `allExercises`. 
+                    // If allExercises is set, we are good.
+                }
+            }
+        }
+    } catch (e) {
+        console.error("Failed to load workout for date", e);
+    } finally {
+        setLoading(false);
+    }
+  };
+
   const handleTemplateChange = (id: string) => {
     setSelectedTemplateId(id);
     loadSession(id);
@@ -235,21 +322,28 @@ export default function WorkoutPage() {
       sets: ex.sets
     }));
 
-    await saveWorkout(user.uid, {
+    const workoutDate = new Date(selectedDate);
+    // Preserve current time if today, otherwise set to noon to avoid timezone shifts
+    const now = new Date();
+    if (workoutDate.toDateString() === now.toDateString()) {
+        workoutDate.setHours(now.getHours(), now.getMinutes(), now.getSeconds());
+    } else {
+        workoutDate.setHours(12, 0, 0, 0);
+    }
+    const timestamp = workoutDate.getTime();
+
+    const workoutId = await saveWorkout(user.uid, {
       id: editingWorkoutId || "",
       userId: user.uid,
-      date: Date.now(),
+      date: timestamp,
       type: activeTemplate.name, // Use name for display in history
       templateId: activeTemplate.id,
       exercises: logs,
       totalVolume
     }, { displayName: nickname, photoURL });
 
-    // Add to Activity Feed ONLY if new workout (optional, but avoids spam)
-    // Or maybe update feed item? Updating feed is hard without ID.
-    // For now, let's just add feed item only if it's a NEW workout to avoid duplicates.
-    if (!editingWorkoutId) {
-        try {
+    // Add or Update Activity Feed
+    try {
         const feedExercises = exercisesToLog.map(ex => {
             let bestSetStr = "";
             let maxW = 0;
@@ -261,8 +355,8 @@ export default function WorkoutPage() {
             });
             // If only bodyweight or 0 weight
             if (maxW === 0 && ex.sets.length > 0) {
-                 const s = ex.sets[0];
-                 if (s.reps > 0) bestSetStr = `${s.reps} раз`;
+                    const s = ex.sets[0];
+                    if (s.reps > 0) bestSetStr = `${s.reps} раз`;
             }
 
             return {
@@ -274,15 +368,16 @@ export default function WorkoutPage() {
 
         await addActivityFeedItem({
             userId: user.uid,
+            workoutId, // Link to workout
             nickname,
             templateName: activeTemplate.name,
             totalVolume,
-            timestamp: Date.now(),
-            exercises: feedExercises
+            timestamp: timestamp, // Use workout time
+            exercises: feedExercises,
+            photoURL
         });
-        } catch (error) {
+    } catch (error) {
         console.error("Failed to add activity feed item", error);
-        }
     }
 
     setSaving(false);
@@ -302,17 +397,36 @@ export default function WorkoutPage() {
   return (
     <div className="container max-w-md mx-auto p-4 space-y-6 pb-20">
       <div className="flex items-center justify-between">
-        <h1 className="text-xl font-bold capitalize">{dateStr}</h1>
-        <select 
-          className="bg-card border rounded px-2 py-1 text-sm max-w-[150px]"
-          value={selectedTemplateId}
-          onChange={(e) => handleTemplateChange(e.target.value)}
-        >
-          <option value="Rest">Отдых</option>
-          {templates.map(t => (
-            <option key={t.id} value={t.id}>{t.name}</option>
-          ))}
-        </select>
+        <div className="relative">
+          <Button variant="ghost" className="h-auto p-0 text-xl font-bold capitalize hover:bg-transparent" onClick={() => setShowDatePicker(!showDatePicker)}>
+             {dateStr || selectedDate} <CalendarIcon className="w-5 h-5 ml-2" />
+          </Button>
+          {showDatePicker && (
+            <div className="absolute top-full left-0 mt-2 z-50 bg-background border rounded-md shadow-lg p-2">
+              <DayPicker
+                mode="single"
+                selected={new Date(selectedDate)}
+                onSelect={handleDateSelect}
+                locale={ru}
+                modifiersClassNames={{
+                    selected: "bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground focus:bg-primary focus:text-primary-foreground"
+                }}
+              />
+            </div>
+          )}
+        </div>
+        <div className="flex gap-2">
+            <select 
+            className="bg-card border rounded px-2 py-1 text-sm max-w-[150px]"
+            value={selectedTemplateId}
+            onChange={(e) => handleTemplateChange(e.target.value)}
+            >
+            <option value="Rest">Отдых</option>
+            {templates.map(t => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+            ))}
+            </select>
+        </div>
       </div>
 
       {isRest ? (

@@ -53,6 +53,14 @@ export default function ProfileSettings() {
             placeholder="Ваше имя"
           />
         </div>
+        <div>
+          <label className="text-sm font-medium">Ссылка на фото (URL)</label>
+          <Input 
+            value={profile.photoURL || ""} 
+            onChange={e => setProfile({...profile, photoURL: e.target.value})}
+            placeholder="https://imgur.com/..."
+          />
+        </div>
         <div className="grid grid-cols-2 gap-4">
           <div>
             <label className="text-sm font-medium">Вес (кг)</label>
@@ -82,7 +90,7 @@ export default function ProfileSettings() {
             />
           </div>
           <div>
-            <label className="text-sm font-medium">% Мышц</label>
+            <label className="text-sm font-medium">кг Мышц</label>
             <Input 
               type="number" 
               value={profile.muscleMass || ""} 

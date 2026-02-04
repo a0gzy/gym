@@ -17,7 +17,7 @@ interface WorkoutsFrequencyChartProps {
 }
 
 export default function WorkoutsFrequencyChart({ workouts }: WorkoutsFrequencyChartProps) {
-  const [viewMode, setViewMode] = useState<'day' | 'month' | 'year'>('month');
+  const [viewMode, setViewMode] = useState<'day' | 'month' | 'year'>('day');
 
   const data = useMemo(() => {
     if (viewMode === 'day') {
