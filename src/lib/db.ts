@@ -225,6 +225,24 @@ export const saveSchedule = async (userId: string, schedule: WeeklySchedule) => 
     await setDoc(doc(db, USERS, userId, "settings", "schedule"), schedule);
 };
 
+// --- Exercise Notes (per user, per exercise) ---
+// Single doc per user with map { [exerciseId]: noteString }
+export const getExerciseNotes = async (userId: string): Promise<Record<string, string>> => {
+    const ref = doc(db, USERS, userId, "settings", "exerciseNotes");
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+        const data = snap.data() as { notes?: Record<string, string> };
+        return data.notes || {};
+    }
+    return {};
+};
+
+export const saveExerciseNote = async (userId: string, exerciseId: string, note: string) => {
+    const ref = doc(db, USERS, userId, "settings", "exerciseNotes");
+    // Merge into nested map; empty string is fine, will be ignored by UI
+    await setDoc(ref, { notes: { [exerciseId]: note } }, { merge: true });
+};
+
 // --- Workouts ---
 export const getWorkoutByDate = async (userId: string, date: Date): Promise<WorkoutSession | null> => {
     const start = new Date(date);

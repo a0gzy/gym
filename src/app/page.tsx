@@ -6,17 +6,19 @@ import { format } from "date-fns";
 import { enUS, ru } from "date-fns/locale"; 
 import { DayPicker } from "react-day-picker";
 import "react-day-picker/style.css";
-import { 
-  getExercises,  
-  getSchedule, 
-  getTemplates, 
-  getTemplate, 
-  saveWorkout, 
-  getTodayWorkout, 
+import {
+  getExercises,
+  getSchedule,
+  getTemplates,
+  getTemplate,
+  saveWorkout,
+  getTodayWorkout,
   getWorkoutByDate,
   getUserProfile,
   addActivityFeedItem,
-  getLastSession 
+  getLastSession,
+  getExerciseNotes,
+  saveExerciseNote,
 } from "@/lib/db";
 import { Exercise, WorkoutSet, ExerciseLog, WorkoutTemplate } from "@/types/db";
 import ExerciseLogger from "@/components/logger/ExerciseLogger";
@@ -53,19 +55,29 @@ export default function WorkoutPage() {
   const [isAddingExercise, setIsAddingExercise] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
+  // Persistent per-exercise notes for current user
+  // (lives in users/{uid}/settings/exerciseNotes; one note per exerciseId, regardless of session)
+  const [exerciseNotes, setExerciseNotes] = useState<Record<string, string>>({});
+
   const [dateStr, setDateStr] = useState("");
 
   // --- Draft persistence (localStorage) ---
   const draftKeyFor = (uid: string, date: string) => `gym_draft_${uid}_${date}`;
 
-  const tryRestoreDraft = (date: string): boolean => {
+  const tryRestoreDraft = (date: string, notesMap?: Record<string, string>): boolean => {
     if (!user || typeof window === "undefined") return false;
     try {
       const raw = window.localStorage.getItem(draftKeyFor(user.uid, date));
       if (!raw) return false;
       const data = JSON.parse(raw);
       if (!data || !Array.isArray(data.exercisesToLog)) return false;
-      setExercisesToLog(data.exercisesToLog);
+      // Overlay notes from the global per-exercise store (source of truth)
+      const map = notesMap ?? exerciseNotes;
+      const restored = data.exercisesToLog.map((ex: { id: string; notes?: string }) => ({
+        ...ex,
+        notes: map[ex.id] ?? ex.notes,
+      }));
+      setExercisesToLog(restored);
       if (typeof data.selectedTemplateId === "string") setSelectedTemplateId(data.selectedTemplateId);
       if (typeof data.isRest === "boolean") setIsRest(data.isRest);
       setActiveTemplate(data.activeTemplate ?? null);
@@ -109,7 +121,7 @@ export default function WorkoutPage() {
     }
   }, [exercisesToLog, selectedTemplateId, activeTemplate, isRest, editingWorkoutId, user, selectedDate, loading]);
 
-  const loadSession = async (templateId: string, exercisesContext?: Exercise[]) => {
+  const loadSession = async (templateId: string, exercisesContext?: Exercise[], notesContext?: Record<string, string>) => {
     if (!user) return;
     setLoading(true);
     
@@ -138,11 +150,12 @@ export default function WorkoutPage() {
             // Convert template exercises to log format
             const sourceExercises = exercisesContext || allExercises;
             
+            const notesMap = notesContext ?? exerciseNotes;
             const initialLogs = await Promise.all(tmpl.exercises.map(async (e) => {
                 const exDef = sourceExercises.find(ex => ex.id === e.exerciseId);
                 // Default empty sets
                 let sets: WorkoutSet[] = Array(e.targetSets || 3).fill({ weight: 0, reps: 0 });
-                
+
                 // Try to load previous data
                 try {
                    const lastData = await getLastSession(user.uid, e.exerciseId);
@@ -156,7 +169,8 @@ export default function WorkoutPage() {
                 return {
                     id: e.exerciseId,
                     name: exDef?.name || "Unknown",
-                    sets
+                    sets,
+                    notes: notesMap[e.exerciseId] || undefined,
                 };
             }));
             
@@ -173,17 +187,19 @@ export default function WorkoutPage() {
     if (!user) return;
 
     // Load prerequisites first (we need them regardless)
-    const [scheduleData, allTemplates, exercisesData] = await Promise.all([
+    const [scheduleData, allTemplates, exercisesData, notesData] = await Promise.all([
       getSchedule(user.uid),
       getTemplates(user.uid),
-      getExercises(user.uid)
+      getExercises(user.uid),
+      getExerciseNotes(user.uid),
     ]);
 
     setTemplates(allTemplates);
     setAllExercises(exercisesData);
+    setExerciseNotes(notesData);
 
     // Try draft first — user may have unsaved progress from before refresh
-    if (tryRestoreDraft(selectedDate)) {
+    if (tryRestoreDraft(selectedDate, notesData)) {
       setLoading(false);
       return;
     }
@@ -194,7 +210,7 @@ export default function WorkoutPage() {
     if (todayWorkout) {
         // RESUME MODE
         setEditingWorkoutId(todayWorkout.id);
-        
+
         // Find template used if any
         if (todayWorkout.templateId) {
             const tmpl = allTemplates.find(t => t.id === todayWorkout.templateId);
@@ -205,15 +221,15 @@ export default function WorkoutPage() {
              setActiveTemplate({ id: "custom", name: todayWorkout.type } as WorkoutTemplate);
              setSelectedTemplateId("Rest"); // Or custom?
         }
-        
+
         setIsRest(false);
 
-        // Map logs back to UI format
+        // Map logs back to UI format; prefer global per-exercise note over the session snapshot
         const logs = todayWorkout.exercises.map(ex => ({
             id: ex.exerciseId,
             name: ex.exerciseName,
             sets: ex.sets,
-            notes: ex.notes,
+            notes: notesData[ex.exerciseId] ?? ex.notes,
         }));
         setExercisesToLog(logs);
     } else {
@@ -223,7 +239,7 @@ export default function WorkoutPage() {
       if (scheduleData && scheduleData.schedule && scheduleData.schedule[dayKey]) {
           scheduledTemplateId = scheduleData.schedule[dayKey];
       }
-      
+
       if (!scheduledTemplateId || scheduledTemplateId === "Rest") {
         setIsRest(true);
         setSelectedTemplateId("Rest");
@@ -231,10 +247,10 @@ export default function WorkoutPage() {
         setSelectedTemplateId(scheduledTemplateId);
         setIsRest(false);
         // Pre-load template data
-        loadSession(scheduledTemplateId, exercisesData);
+        loadSession(scheduledTemplateId, exercisesData, notesData);
       }
     }
-    
+
     setLoading(false);
   };
 
@@ -285,7 +301,8 @@ export default function WorkoutPage() {
                 id: ex.exerciseId,
                 name: ex.exerciseName,
                 sets: ex.sets,
-                notes: ex.notes,
+                // Prefer the user's persistent note over the per-session snapshot
+                notes: exerciseNotes[ex.exerciseId] ?? ex.notes,
              }));
              setExercisesToLog(logs);
         } else {
@@ -339,6 +356,21 @@ export default function WorkoutPage() {
     });
   };
 
+  // Persist note to Firestore — fires when textarea loses focus
+  const handleNotesCommit = async (index: number, notes: string) => {
+    const exId = exercisesToLog[index]?.id;
+    if (!exId || !user) return;
+    const trimmed = notes.trim();
+    // Skip write if value didn't actually change vs last committed
+    if ((exerciseNotes[exId] || "") === trimmed) return;
+    setExerciseNotes(prev => ({ ...prev, [exId]: trimmed }));
+    try {
+      await saveExerciseNote(user.uid, exId, trimmed);
+    } catch (e) {
+      console.error("Failed to persist exercise note", e);
+    }
+  };
+
   const handleReplaceExercise = async (index: number, newExerciseId: string) => {
     const exDef = allExercises.find(e => e.id === newExerciseId);
     if (!exDef || !user) return;
@@ -359,7 +391,8 @@ export default function WorkoutPage() {
         id: newExerciseId,
         name: exDef.name,
         sets: newSets,
-        notes: updated[index]?.notes,
+        // Note belongs to the exercise, not the slot — pull the new exercise's saved note
+        notes: exerciseNotes[newExerciseId] || undefined,
       };
       return updated;
     });
@@ -387,7 +420,8 @@ export default function WorkoutPage() {
     setExercisesToLog(prev => [...prev, {
         id: exerciseId,
         name: exDef.name,
-        sets: initialSets
+        sets: initialSets,
+        notes: exerciseNotes[exerciseId] || undefined,
     }]);
     
     setIsAddingExercise(false);
@@ -403,6 +437,20 @@ export default function WorkoutPage() {
   const handleFinish = async () => {
     if (!user || !activeTemplate) return;
     setSaving(true);
+
+    // Belt-and-suspenders: persist any pending notes that may not have committed via blur
+    // (e.g. user taps "Завершить" while a textarea still has focus on iOS)
+    try {
+      await Promise.all(
+        exercisesToLog.map(ex => {
+          const trimmed = (ex.notes || "").trim();
+          if ((exerciseNotes[ex.id] || "") === trimmed) return null;
+          return saveExerciseNote(user.uid, ex.id, trimmed);
+        }).filter(Boolean) as Promise<void>[]
+      );
+    } catch (e) {
+      console.error("Failed to flush pending notes", e);
+    }
 
     // Fetch profile first to update stats with correct name
     let nickname = "User";
@@ -557,6 +605,7 @@ export default function WorkoutPage() {
                 notes={ex.notes}
                 onSetsChange={(newSets: WorkoutSet[]) => handleSetChange(idx, newSets)}
                 onNotesChange={(n: string) => handleNotesChange(idx, n)}
+                onNotesCommit={(n: string) => handleNotesCommit(idx, n)}
                 onRemove={() => handleRemoveExercise(idx)}
                 onReplace={(newId: string) => handleReplaceExercise(idx, newId)}
                 availableExercises={allExercises.filter(e => !exercisesToLog.some((cur, i) => i !== idx && cur.id === e.id))}

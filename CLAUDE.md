@@ -59,8 +59,9 @@ src/
 - `users/{uid}/workouts/{id}` — сессии тренировок (`WorkoutSession`).
 - `users/{uid}/latestLogs/{exerciseId}` — последний лог по упражнению (для предзаполнения).
 - `users/{uid}/settings/schedule` — недельное расписание.
+- `users/{uid}/settings/exerciseNotes` — постоянные заметки юзера к упражнениям. Документ: `{ notes: { [exerciseId]: string } }`. Источник истины для заметок — переживает смену шаблона/дня/тренировки. В `WorkoutSession.exercises[].notes` пишется снимок на момент сейва (для истории).
 - `public_stats/{uid}` — публичная статистика (для рейтинга).
-- `activity_feed/{auto}` — лента активности; при апдейте тренировки запись обновляется по `workoutId` (см. `addActivityFeedItem`).
+- `activity_feed/{auto}` — лента активности; при апдейте тренировки запись обновляется по `workoutId` (см. `addActivityFeedItem`). У записей хранится `exercises[].setsDetail: WorkoutSet[]` для разворачивания подходов в ленте (денормализация — чужие `users/{uid}/workouts/...` правилами не отдаются).
 - `system_exercises/{id}` — глобальные упражнения, ред. через админку.
 
 ## Ключевые потоки

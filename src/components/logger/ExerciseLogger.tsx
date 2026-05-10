@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Minus, Plus, Trash2, Repeat, StickyNote, X, Search } from "lucide-react";
@@ -12,6 +12,7 @@ interface ExerciseLoggerProps {
   notes?: string;
   onSetsChange: (sets: WorkoutSet[]) => void;
   onNotesChange?: (notes: string) => void;
+  onNotesCommit?: (notes: string) => void; // fires on blur — persist to DB
   onRemove?: () => void;
   onReplace?: (newExerciseId: string) => void;
   availableExercises?: Exercise[];
@@ -23,11 +24,18 @@ export default function ExerciseLogger({
   notes,
   onSetsChange,
   onNotesChange,
+  onNotesCommit,
   onRemove,
   onReplace,
   availableExercises,
 }: ExerciseLoggerProps) {
   const [showNote, setShowNote] = useState(!!(notes && notes.length));
+
+  // Auto-open the note panel when an external note becomes available
+  // (e.g. loaded async from DB, or after exercise replacement)
+  useEffect(() => {
+    if (notes && notes.length > 0) setShowNote(true);
+  }, [notes]);
   const [showReplace, setShowReplace] = useState(false);
   const [replaceQuery, setReplaceQuery] = useState("");
 
@@ -136,6 +144,7 @@ export default function ExerciseLogger({
           <textarea
             value={notes || ""}
             onChange={e => onNotesChange(e.target.value)}
+            onBlur={e => onNotesCommit?.(e.target.value)}
             placeholder="Заметка к упражнению..."
             rows={2}
             className="w-full bg-transparent text-sm text-neutral-100 placeholder:text-neutral-500 resize-none focus:outline-none"
