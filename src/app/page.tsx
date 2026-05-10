@@ -45,6 +45,7 @@ export default function WorkoutPage() {
     id: string;
     name: string;
     sets: WorkoutSet[];
+    notes?: string;
   }[]>([]);
   
   // State for adding exercises
@@ -53,6 +54,60 @@ export default function WorkoutPage() {
   const [searchQuery, setSearchQuery] = useState("");
 
   const [dateStr, setDateStr] = useState("");
+
+  // --- Draft persistence (localStorage) ---
+  const draftKeyFor = (uid: string, date: string) => `gym_draft_${uid}_${date}`;
+
+  const tryRestoreDraft = (date: string): boolean => {
+    if (!user || typeof window === "undefined") return false;
+    try {
+      const raw = window.localStorage.getItem(draftKeyFor(user.uid, date));
+      if (!raw) return false;
+      const data = JSON.parse(raw);
+      if (!data || !Array.isArray(data.exercisesToLog)) return false;
+      setExercisesToLog(data.exercisesToLog);
+      if (typeof data.selectedTemplateId === "string") setSelectedTemplateId(data.selectedTemplateId);
+      if (typeof data.isRest === "boolean") setIsRest(data.isRest);
+      setActiveTemplate(data.activeTemplate ?? null);
+      setEditingWorkoutId(data.editingWorkoutId ?? null);
+      return true;
+    } catch (e) {
+      console.error("Failed to restore draft", e);
+      return false;
+    }
+  };
+
+  const clearDraft = (date: string) => {
+    if (!user || typeof window === "undefined") return;
+    try {
+      window.localStorage.removeItem(draftKeyFor(user.uid, date));
+    } catch (e) {
+      console.error("Failed to clear draft", e);
+    }
+  };
+
+  // Persist draft on any meaningful state change
+  useEffect(() => {
+    if (!user || loading || typeof window === "undefined") return;
+    const key = draftKeyFor(user.uid, selectedDate);
+    // Don't save empty/rest state — clear instead
+    if (exercisesToLog.length === 0 && isRest) {
+      window.localStorage.removeItem(key);
+      return;
+    }
+    try {
+      window.localStorage.setItem(key, JSON.stringify({
+        exercisesToLog,
+        selectedTemplateId,
+        activeTemplate,
+        isRest,
+        editingWorkoutId,
+        savedAt: Date.now(),
+      }));
+    } catch (e) {
+      console.error("Failed to save draft", e);
+    }
+  }, [exercisesToLog, selectedTemplateId, activeTemplate, isRest, editingWorkoutId, user, selectedDate, loading]);
 
   const loadSession = async (templateId: string, exercisesContext?: Exercise[]) => {
     if (!user) return;
@@ -116,19 +171,25 @@ export default function WorkoutPage() {
 
   const initialize = async (dayKey: string) => {
     if (!user) return;
-    
-    // Check for existing workout today FIRST
-    const todayWorkout = await getTodayWorkout(user.uid);
-    
-    // Load prerequisites
+
+    // Load prerequisites first (we need them regardless)
     const [scheduleData, allTemplates, exercisesData] = await Promise.all([
       getSchedule(user.uid),
       getTemplates(user.uid),
       getExercises(user.uid)
     ]);
-    
+
     setTemplates(allTemplates);
     setAllExercises(exercisesData);
+
+    // Try draft first — user may have unsaved progress from before refresh
+    if (tryRestoreDraft(selectedDate)) {
+      setLoading(false);
+      return;
+    }
+
+    // Check for existing workout today
+    const todayWorkout = await getTodayWorkout(user.uid);
 
     if (todayWorkout) {
         // RESUME MODE
@@ -151,7 +212,8 @@ export default function WorkoutPage() {
         const logs = todayWorkout.exercises.map(ex => ({
             id: ex.exerciseId,
             name: ex.exerciseName,
-            sets: ex.sets
+            sets: ex.sets,
+            notes: ex.notes,
         }));
         setExercisesToLog(logs);
     } else {
@@ -196,8 +258,14 @@ export default function WorkoutPage() {
 
     setLoading(true);
     try {
+        // Try draft first
+        if (tryRestoreDraft(formatted)) {
+            setLoading(false);
+            return;
+        }
+
         const workout = await getWorkoutByDate(user.uid, date);
-        
+
         if (workout) {
              // Load existing workout
              setEditingWorkoutId(workout.id);
@@ -216,7 +284,8 @@ export default function WorkoutPage() {
              const logs = workout.exercises.map(ex => ({
                 id: ex.exerciseId,
                 name: ex.exerciseName,
-                sets: ex.sets
+                sets: ex.sets,
+                notes: ex.notes,
              }));
              setExercisesToLog(logs);
         } else {
@@ -260,6 +329,40 @@ export default function WorkoutPage() {
     const updated = [...exercisesToLog];
     updated[index].sets = newSets;
     setExercisesToLog(updated);
+  };
+
+  const handleNotesChange = (index: number, notes: string) => {
+    setExercisesToLog(prev => {
+      const updated = [...prev];
+      updated[index] = { ...updated[index], notes };
+      return updated;
+    });
+  };
+
+  const handleReplaceExercise = async (index: number, newExerciseId: string) => {
+    const exDef = allExercises.find(e => e.id === newExerciseId);
+    if (!exDef || !user) return;
+
+    let newSets: WorkoutSet[] = [{ weight: 0, reps: 0 }, { weight: 0, reps: 0 }];
+    try {
+      const last = await getLastSession(user.uid, newExerciseId);
+      if (last && last.sets && last.sets.length > 0) {
+        newSets = last.sets.map(s => ({ ...s }));
+      }
+    } catch (e) {
+      console.error("Failed to load history for replacement", e);
+    }
+
+    setExercisesToLog(prev => {
+      const updated = [...prev];
+      updated[index] = {
+        id: newExerciseId,
+        name: exDef.name,
+        sets: newSets,
+        notes: updated[index]?.notes,
+      };
+      return updated;
+    });
   };
 
   const handleAddExercise = async (exerciseId: string) => {
@@ -316,11 +419,15 @@ export default function WorkoutPage() {
       return acc + ex.sets.reduce((sAcc, s) => sAcc + (s.weight * s.reps), 0);
     }, 0);
 
-    const logs: ExerciseLog[] = exercisesToLog.map(ex => ({
-      exerciseId: ex.id,
-      exerciseName: ex.name,
-      sets: ex.sets
-    }));
+    const logs: ExerciseLog[] = exercisesToLog.map(ex => {
+      const log: ExerciseLog = {
+        exerciseId: ex.id,
+        exerciseName: ex.name,
+        sets: ex.sets,
+      };
+      if (ex.notes && ex.notes.trim().length > 0) log.notes = ex.notes.trim();
+      return log;
+    });
 
     const workoutDate = new Date(selectedDate);
     // Preserve current time if today, otherwise set to noon to avoid timezone shifts
@@ -362,11 +469,12 @@ export default function WorkoutPage() {
             return {
                 name: ex.name,
                 sets: ex.sets.length,
-                bestSet: bestSetStr
+                bestSet: bestSetStr,
+                setsDetail: ex.sets.map(s => ({ weight: s.weight, reps: s.reps }))
             };
         });
 
-        await addActivityFeedItem({
+        const feedItem: Omit<import("@/types/db").ActivityFeedItem, 'id'> = {
             userId: user.uid,
             workoutId, // Link to workout
             nickname,
@@ -374,11 +482,15 @@ export default function WorkoutPage() {
             totalVolume,
             timestamp: timestamp, // Use workout time
             exercises: feedExercises,
-            photoURL
-        });
+        };
+        if (photoURL) feedItem.photoURL = photoURL;
+        await addActivityFeedItem(feedItem);
     } catch (error) {
         console.error("Failed to add activity feed item", error);
     }
+
+    // Draft is no longer needed — we have the canonical version in DB
+    clearDraft(selectedDate);
 
     setSaving(false);
     // Maybe redirect or show success?
@@ -442,8 +554,12 @@ export default function WorkoutPage() {
                 key={ex.id + idx}
                 name={ex.name}
                 sets={ex.sets}
+                notes={ex.notes}
                 onSetsChange={(newSets: WorkoutSet[]) => handleSetChange(idx, newSets)}
+                onNotesChange={(n: string) => handleNotesChange(idx, n)}
                 onRemove={() => handleRemoveExercise(idx)}
+                onReplace={(newId: string) => handleReplaceExercise(idx, newId)}
+                availableExercises={allExercises.filter(e => !exercisesToLog.some((cur, i) => i !== idx && cur.id === e.id))}
               />
             ))}
             

@@ -9,10 +9,12 @@ import { Input } from "@/components/ui/Input";
 import { Plus, Trash2, Edit2, X, GripVertical } from "lucide-react";
 
 import {
-  DndContext, 
+  DndContext,
   closestCenter,
   KeyboardSensor,
   PointerSensor,
+  TouchSensor,
+  MouseSensor,
   useSensor,
   useSensors,
   DragEndEvent
@@ -65,7 +67,12 @@ function SortableExerciseItem({
       style={style} 
       className="flex items-center gap-2 p-2 bg-card border rounded mb-2"
     >
-      <div {...attributes} {...listeners} className="cursor-grab active:cursor-grabbing text-muted-foreground">
+      <div
+        {...attributes}
+        {...listeners}
+        className="cursor-grab active:cursor-grabbing text-muted-foreground p-2 -m-2 select-none"
+        style={{ touchAction: 'none' }}
+      >
         <GripVertical className="w-5 h-5" />
       </div>
       
@@ -120,7 +127,15 @@ export default function WorkoutTemplateManager({ templates, exercises, onUpdate 
   // const [editingExerciseName, setEditingExerciseName] = useState("");
 
   const sensors = useSensors(
-    useSensor(PointerSensor),
+    useSensor(MouseSensor, {
+      activationConstraint: { distance: 5 },
+    }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 200, tolerance: 8 },
+    }),
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 5 },
+    }),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
     })

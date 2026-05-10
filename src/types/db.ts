@@ -17,6 +17,7 @@ export interface ExerciseLog {
   exerciseId: string;
   exerciseName: string; // Denormalized for easier display
   sets: WorkoutSet[];
+  notes?: string;
 }
 
 export interface WorkoutSession {
@@ -60,8 +61,9 @@ export interface ActivityFeedItem {
   photoURL?: string;
   exercises?: {
     name: string;
-    sets: number;
-    bestSet: string; // e.g. "100kg x 5"
+    sets: number;            // count of sets
+    bestSet: string;         // e.g. "100kg x 5"
+    setsDetail?: WorkoutSet[]; // full sets for in-feed expansion
   }[];
 }
 
