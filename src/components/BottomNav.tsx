@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
-import { Dumbbell, BarChart3, Settings, Trophy, Activity, User } from "lucide-react";
+import { Dumbbell, Settings, Trophy, Activity, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export default function BottomNav() {

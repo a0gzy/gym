@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Minus, Plus, Trash2, Repeat, StickyNote, X, Search } from "lucide-react";
@@ -29,13 +29,17 @@ export default function ExerciseLogger({
   onReplace,
   availableExercises,
 }: ExerciseLoggerProps) {
-  const [showNote, setShowNote] = useState(!!(notes && notes.length));
+  const hasNote = !!(notes && notes.length > 0);
+  const [showNote, setShowNote] = useState(hasNote);
 
   // Auto-open the note panel when an external note becomes available
-  // (e.g. loaded async from DB, or after exercise replacement)
-  useEffect(() => {
-    if (notes && notes.length > 0) setShowNote(true);
-  }, [notes]);
+  // (e.g. loaded async from DB, or after exercise replacement).
+  // Adjusting state during render instead of in an effect avoids an extra render pass.
+  const [prevHasNote, setPrevHasNote] = useState(hasNote);
+  if (hasNote !== prevHasNote) {
+    setPrevHasNote(hasNote);
+    if (hasNote) setShowNote(true);
+  }
   const [showReplace, setShowReplace] = useState(false);
   const [replaceQuery, setReplaceQuery] = useState("");
 

@@ -18,7 +18,7 @@ import { formatDistanceToNow } from "date-fns";
 import { ru } from "date-fns/locale";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
-import { Loader2, Trash2, RefreshCw, Save, Plus, X, Edit2 } from "lucide-react";
+import { Loader2, Trash2, RefreshCw, Save, Plus, Edit2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 export default function AdminPage() {

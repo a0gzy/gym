@@ -4,6 +4,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import { User, onAuthStateChanged, setPersistence, browserLocalPersistence } from "firebase/auth";
 import { auth } from "@/lib/fire_config";
 import { useRouter, usePathname } from "next/navigation";
+import { Loader2 } from "lucide-react";
 
 interface AuthContextType {
   user: User | null;
@@ -58,7 +59,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   return (
     <AuthContext.Provider value={{ user, loading, isAdmin }}>
-      {!loading && children}
+      {loading ? (
+        <div className="flex justify-center p-8">
+          <Loader2 className="animate-spin" />
+        </div>
+      ) : children}
     </AuthContext.Provider>
   );
 };

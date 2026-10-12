@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { getPublicStat, getWorkoutHistory, getUserProfile, getExercises, STANDARD_EXERCISES, deleteWorkout } from "@/lib/db";
 import { PublicStat, WorkoutSession, UserProfile, Exercise } from "@/types/db";
-import { ArrowLeft, Calendar, Trophy, ChevronDown, ChevronUp, Trash2, BarChart2 } from "lucide-react";
+import { ArrowLeft, Calendar, Trophy, ChevronDown, ChevronUp, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import Heatmap from "@/components/analytics/Heatmap";
 import ExerciseProgressChart from "@/components/analytics/ExerciseProgressChart";

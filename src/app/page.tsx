@@ -2,25 +2,23 @@
 
 import { useState, useEffect } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import { format } from "date-fns";
-import { enUS, ru } from "date-fns/locale"; 
+import { format, parseISO } from "date-fns";
+import { enUS, ru } from "date-fns/locale";
 import { DayPicker } from "react-day-picker";
 import "react-day-picker/style.css";
 import {
   getExercises,
   getSchedule,
   getTemplates,
-  getTemplate,
   saveWorkout,
-  getTodayWorkout,
   getWorkoutByDate,
   getUserProfile,
   addActivityFeedItem,
-  getLastSession,
+  getLatestLogs,
   getExerciseNotes,
   saveExerciseNote,
 } from "@/lib/db";
-import { Exercise, WorkoutSet, ExerciseLog, WorkoutTemplate } from "@/types/db";
+import { Exercise, WorkoutSet, ExerciseLog, WorkoutTemplate, WorkoutSession, WeeklySchedule } from "@/types/db";
 import ExerciseLogger from "@/components/logger/ExerciseLogger";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -29,6 +27,7 @@ import { Check, Loader2, Plus, Search, X, Calendar as CalendarIcon } from "lucid
 export default function WorkoutPage() {
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   
   // State for selection
@@ -39,7 +38,8 @@ export default function WorkoutPage() {
   const [editingWorkoutId, setEditingWorkoutId] = useState<string | null>(null);
 
   // Date selection
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  // Local date: toISOString() gives the UTC date, which is wrong around midnight
+  const [selectedDate, setSelectedDate] = useState<string>(() => format(new Date(), "yyyy-MM-dd"));
   const [showDatePicker, setShowDatePicker] = useState(false);
 
   // State for logging
@@ -59,7 +59,22 @@ export default function WorkoutPage() {
   // (lives in users/{uid}/settings/exerciseNotes; one note per exerciseId, regardless of session)
   const [exerciseNotes, setExerciseNotes] = useState<Record<string, string>>({});
 
-  const [dateStr, setDateStr] = useState("");
+  const [schedule, setSchedule] = useState<WeeklySchedule | null>(null);
+
+  // Last logged sets per exercise (users/{uid}/latestLogs), used to prefill new sessions
+  const [latestLogs, setLatestLogs] = useState<Record<string, WorkoutSet[]>>({});
+
+  const prefillSets = (exerciseId: string, defaultCount: number, logsMap: Record<string, WorkoutSet[]> = latestLogs): WorkoutSet[] => {
+    const last = logsMap[exerciseId];
+    if (last && last.length > 0) return last.map(s => ({ ...s }));
+    return Array.from({ length: defaultCount }, () => ({ weight: 0, reps: 0 }));
+  };
+
+  // Short weekday keeps the header on one line on narrow screens: "Пн, 12 октября"
+  const dateLabel = (() => {
+    const label = format(parseISO(selectedDate), "EEEEEE, d MMMM", { locale: ru });
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  })();
 
   // --- Draft persistence (localStorage) ---
   const draftKeyFor = (uid: string, date: string) => `gym_draft_${uid}_${date}`;
@@ -121,219 +136,156 @@ export default function WorkoutPage() {
     }
   }, [exercisesToLog, selectedTemplateId, activeTemplate, isRest, editingWorkoutId, user, selectedDate, loading]);
 
-  const loadSession = async (templateId: string, exercisesContext?: Exercise[], notesContext?: Record<string, string>) => {
-    if (!user) return;
-    setLoading(true);
-    
-    // Check for Rest
+  // Fill the exercise list from a template using in-memory data (no extra DB round trips)
+  const loadSession = (
+    templateId: string,
+    ctx?: {
+      templates?: WorkoutTemplate[];
+      exercises?: Exercise[];
+      notes?: Record<string, string>;
+      logs?: Record<string, WorkoutSet[]>;
+    },
+  ) => {
     if (templateId === "Rest") {
-        setIsRest(true);
-        setExercisesToLog([]);
-        setLoading(false);
-        return;
-    }
-
-    setIsRest(false);
-    
-    // Fetch full template details
-    // If it's "custom", we start empty
-    if (templateId === "custom") {
-        setExercisesToLog([]);
-        setLoading(false);
-        return;
-    }
-
-    try {
-        const tmpl = await getTemplate(user.uid, templateId);
-        if (tmpl) {
-            setActiveTemplate(tmpl);
-            // Convert template exercises to log format
-            const sourceExercises = exercisesContext || allExercises;
-            
-            const notesMap = notesContext ?? exerciseNotes;
-            const initialLogs = await Promise.all(tmpl.exercises.map(async (e) => {
-                const exDef = sourceExercises.find(ex => ex.id === e.exerciseId);
-                // Default empty sets
-                let sets: WorkoutSet[] = Array(e.targetSets || 3).fill({ weight: 0, reps: 0 });
-
-                // Try to load previous data
-                try {
-                   const lastData = await getLastSession(user.uid, e.exerciseId);
-                   if (lastData && lastData.sets && lastData.sets.length > 0) {
-                      sets = lastData.sets.map(s => ({ ...s }));
-                   }
-                } catch (err) {
-                   console.error(`Failed to load history for ${e.exerciseId}`, err);
-                }
-
-                return {
-                    id: e.exerciseId,
-                    name: exDef?.name || "Unknown",
-                    sets,
-                    notes: notesMap[e.exerciseId] || undefined,
-                };
-            }));
-            
-            setExercisesToLog(initialLogs);
-        }
-    } catch (e) {
-        console.error("Failed to load session", e);
-    } finally {
-        setLoading(false);
-    }
-  };
-
-  const initialize = async (dayKey: string) => {
-    if (!user) return;
-
-    // Load prerequisites first (we need them regardless)
-    const [scheduleData, allTemplates, exercisesData, notesData] = await Promise.all([
-      getSchedule(user.uid),
-      getTemplates(user.uid),
-      getExercises(user.uid),
-      getExerciseNotes(user.uid),
-    ]);
-
-    setTemplates(allTemplates);
-    setAllExercises(exercisesData);
-    setExerciseNotes(notesData);
-
-    // Try draft first — user may have unsaved progress from before refresh
-    if (tryRestoreDraft(selectedDate, notesData)) {
-      setLoading(false);
+      setIsRest(true);
+      setExercisesToLog([]);
       return;
     }
 
-    // Check for existing workout today
-    const todayWorkout = await getTodayWorkout(user.uid);
+    setIsRest(false);
 
-    if (todayWorkout) {
-        // RESUME MODE
-        setEditingWorkoutId(todayWorkout.id);
-
-        // Find template used if any
-        if (todayWorkout.templateId) {
-            const tmpl = allTemplates.find(t => t.id === todayWorkout.templateId);
-            setActiveTemplate(tmpl || { id: todayWorkout.templateId, name: todayWorkout.type } as WorkoutTemplate);
-            setSelectedTemplateId(todayWorkout.templateId);
-        } else {
-             // Maybe ad-hoc workout
-             setActiveTemplate({ id: "custom", name: todayWorkout.type } as WorkoutTemplate);
-             setSelectedTemplateId("Rest"); // Or custom?
-        }
-
-        setIsRest(false);
-
-        // Map logs back to UI format; prefer global per-exercise note over the session snapshot
-        const logs = todayWorkout.exercises.map(ex => ({
-            id: ex.exerciseId,
-            name: ex.exerciseName,
-            sets: ex.sets,
-            notes: notesData[ex.exerciseId] ?? ex.notes,
-        }));
-        setExercisesToLog(logs);
-    } else {
-      // NEW SESSION MODE
-      // Check schedule
-      let scheduledTemplateId = "Rest";
-      if (scheduleData && scheduleData.schedule && scheduleData.schedule[dayKey]) {
-          scheduledTemplateId = scheduleData.schedule[dayKey];
-      }
-
-      if (!scheduledTemplateId || scheduledTemplateId === "Rest") {
-        setIsRest(true);
-        setSelectedTemplateId("Rest");
-      } else {
-        setSelectedTemplateId(scheduledTemplateId);
-        setIsRest(false);
-        // Pre-load template data
-        loadSession(scheduledTemplateId, exercisesData, notesData);
-      }
+    // "custom" starts empty
+    if (templateId === "custom") {
+      setExercisesToLog([]);
+      return;
     }
 
-    setLoading(false);
+    const tmpl = (ctx?.templates ?? templates).find(t => t.id === templateId);
+    if (!tmpl) return;
+
+    setActiveTemplate(tmpl);
+    const sourceExercises = ctx?.exercises ?? allExercises;
+    const notesMap = ctx?.notes ?? exerciseNotes;
+    const logsMap = ctx?.logs ?? latestLogs;
+
+    setExercisesToLog((tmpl.exercises || []).map(e => {
+      const exDef = sourceExercises.find(ex => ex.id === e.exerciseId);
+      return {
+        id: e.exerciseId,
+        name: exDef?.name || "Unknown",
+        sets: prefillSets(e.exerciseId, e.targetSets || 3, logsMap),
+        notes: notesMap[e.exerciseId] || undefined,
+      };
+    }));
+  };
+
+  // Show an already saved workout in edit mode
+  const applyWorkout = (workout: WorkoutSession, notesMap: Record<string, string>, templatesList: WorkoutTemplate[]) => {
+    setEditingWorkoutId(workout.id);
+
+    if (workout.templateId) {
+      const tmpl = templatesList.find(t => t.id === workout.templateId);
+      setActiveTemplate(tmpl || { id: workout.templateId, name: workout.type } as WorkoutTemplate);
+      setSelectedTemplateId(workout.templateId);
+    } else {
+      // Ad-hoc workout
+      setActiveTemplate({ id: "custom", name: workout.type } as WorkoutTemplate);
+      setSelectedTemplateId("Rest");
+    }
+
+    setIsRest(false);
+
+    // Prefer the user's persistent note over the per-session snapshot
+    setExercisesToLog(workout.exercises.map(ex => ({
+      id: ex.exerciseId,
+      name: ex.exerciseName,
+      sets: ex.sets,
+      notes: notesMap[ex.exerciseId] ?? ex.notes,
+    })));
+  };
+
+  const scheduledTemplateFor = (date: Date, scheduleData: WeeklySchedule | null): string => {
+    const dayKey = format(date, "EEE", { locale: enUS }); // Mon, Tue...
+    return scheduleData?.schedule?.[dayKey] || "Rest";
+  };
+
+  const initialize = async () => {
+    if (!user) return;
+
+    try {
+      // Everything the page needs, fetched in a single parallel round
+      const [scheduleData, allTemplates, exercisesData, notesData, logsData, existingWorkout] = await Promise.all([
+        getSchedule(user.uid),
+        getTemplates(user.uid),
+        getExercises(user.uid),
+        getExerciseNotes(user.uid),
+        getLatestLogs(user.uid),
+        getWorkoutByDate(user.uid, parseISO(selectedDate)),
+      ]);
+
+      setSchedule(scheduleData);
+      setTemplates(allTemplates);
+      setAllExercises(exercisesData);
+      setExerciseNotes(notesData);
+      setLatestLogs(logsData);
+
+      // Draft first — user may have unsaved progress from before refresh
+      if (tryRestoreDraft(selectedDate, notesData)) return;
+
+      if (existingWorkout) {
+        applyWorkout(existingWorkout, notesData, allTemplates);
+        return;
+      }
+
+      const scheduledTemplateId = scheduledTemplateFor(parseISO(selectedDate), scheduleData);
+      setSelectedTemplateId(scheduledTemplateId);
+      loadSession(scheduledTemplateId, {
+        templates: allTemplates,
+        exercises: exercisesData,
+        notes: notesData,
+        logs: logsData,
+      });
+    } catch (e) {
+      console.error("Failed to initialize workout page", e);
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
-    if (user) {
-      const today = new Date();
-      setDateStr(format(today, "EEEE, d MMMM", { locale: ru }));
-      const dayKey = format(today, "EEE", { locale: enUS }); // Mon, Tue...
-      initialize(dayKey);
-    }
+    if (user) initialize();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
 
   const handleDateSelect = async (date: Date | undefined) => {
     if (!date || !user) return;
-    
-    const formatted = format(date, 'yyyy-MM-dd');
+
+    const formatted = format(date, "yyyy-MM-dd");
     setSelectedDate(formatted);
-    setDateStr(format(date, "EEEE, d MMMM", { locale: ru }));
     setShowDatePicker(false);
 
     setLoading(true);
     try {
-        // Try draft first
-        if (tryRestoreDraft(formatted)) {
-            setLoading(false);
-            return;
-        }
+      if (tryRestoreDraft(formatted)) return;
 
-        const workout = await getWorkoutByDate(user.uid, date);
+      const workout = await getWorkoutByDate(user.uid, date);
+      if (workout) {
+        applyWorkout(workout, exerciseNotes, templates);
+        return;
+      }
 
-        if (workout) {
-             // Load existing workout
-             setEditingWorkoutId(workout.id);
-             
-             if (workout.templateId) {
-                 const tmpl = templates.find(t => t.id === workout.templateId);
-                 setActiveTemplate(tmpl || { id: workout.templateId, name: workout.type } as WorkoutTemplate);
-                 setSelectedTemplateId(workout.templateId);
-             } else {
-                 setActiveTemplate({ id: "custom", name: workout.type } as WorkoutTemplate);
-                 setSelectedTemplateId("Rest");
-             }
-             
-             setIsRest(false);
-             
-             const logs = workout.exercises.map(ex => ({
-                id: ex.exerciseId,
-                name: ex.exerciseName,
-                sets: ex.sets,
-                // Prefer the user's persistent note over the per-session snapshot
-                notes: exerciseNotes[ex.exerciseId] ?? ex.notes,
-             }));
-             setExercisesToLog(logs);
-        } else {
-            // No workout for this day - Reset to clean state
-            setEditingWorkoutId(null);
-            setExercisesToLog([]);
-            setActiveTemplate(null);
-            setSelectedTemplateId("Rest");
-            setIsRest(true); 
-            
-            // Optional: check schedule for this specific day (day of week)
-            const dayKey = format(date, "EEE", { locale: enUS });
-            const schedule = await getSchedule(user.uid);
-            if (schedule && schedule.schedule && schedule.schedule[dayKey]) {
-                const scheduledId = schedule.schedule[dayKey];
-                if (scheduledId !== "Rest") {
-                    setSelectedTemplateId(scheduledId);
-                    setIsRest(false);
-                    // Load template but don't set activeTemplate yet until loaded?
-                    // Actually loadSession will handle it
-                    loadSession(scheduledId); 
-                    // Note: loadSession uses current state's activeTemplate/exercises? 
-                    // No, it fetches. But wait, loadSession uses `allExercises`. 
-                    // If allExercises is set, we are good.
-                }
-            }
-        }
+      // No workout for this day — start clean, then apply schedule for this weekday
+      setEditingWorkoutId(null);
+      setExercisesToLog([]);
+      setActiveTemplate(null);
+      const scheduledId = scheduledTemplateFor(date, schedule);
+      setSelectedTemplateId(scheduledId);
+      loadSession(scheduledId);
     } catch (e) {
-        console.error("Failed to load workout for date", e);
+      console.error("Failed to load workout for date", e);
     } finally {
-        setLoading(false);
+      setLoading(false);
     }
   };
 
@@ -343,9 +295,11 @@ export default function WorkoutPage() {
   };
 
   const handleSetChange = (index: number, newSets: WorkoutSet[]) => {
-    const updated = [...exercisesToLog];
-    updated[index].sets = newSets;
-    setExercisesToLog(updated);
+    setExercisesToLog(prev => {
+      const updated = [...prev];
+      updated[index] = { ...updated[index], sets: newSets };
+      return updated;
+    });
   };
 
   const handleNotesChange = (index: number, notes: string) => {
@@ -371,19 +325,11 @@ export default function WorkoutPage() {
     }
   };
 
-  const handleReplaceExercise = async (index: number, newExerciseId: string) => {
+  const handleReplaceExercise = (index: number, newExerciseId: string) => {
     const exDef = allExercises.find(e => e.id === newExerciseId);
-    if (!exDef || !user) return;
+    if (!exDef) return;
 
-    let newSets: WorkoutSet[] = [{ weight: 0, reps: 0 }, { weight: 0, reps: 0 }];
-    try {
-      const last = await getLastSession(user.uid, newExerciseId);
-      if (last && last.sets && last.sets.length > 0) {
-        newSets = last.sets.map(s => ({ ...s }));
-      }
-    } catch (e) {
-      console.error("Failed to load history for replacement", e);
-    }
+    const newSets = prefillSets(newExerciseId, 2);
 
     setExercisesToLog(prev => {
       const updated = [...prev];
@@ -398,29 +344,15 @@ export default function WorkoutPage() {
     });
   };
 
-  const handleAddExercise = async (exerciseId: string) => {
+  const handleAddExercise = (exerciseId: string) => {
     const exDef = allExercises.find(e => e.id === exerciseId);
     if (!exDef) return;
 
-    // Check if already in list? Maybe allow duplicates, user asked for "any other". 
-    // Usually duplicates are fine if they want to do it again? 
-    // But let's check smart defaults for this exercise if possible.
-    
-    // We can try to load last session for this exercise to pre-fill weights
-    // If not, default 2 sets 0/0
-    let initialSets = [{ weight: 0, reps: 0 }, { weight: 0, reps: 0 }];
-
-    if (user) {
-        const lastSession = await getLastSession(user.uid, exerciseId);
-        if (lastSession && lastSession.sets.length > 0) {
-             initialSets = lastSession.sets.map(s => ({ ...s })); // clone
-        }
-    }
-
+    // Prefill from the last session of this exercise, otherwise 2 empty sets
     setExercisesToLog(prev => [...prev, {
         id: exerciseId,
         name: exDef.name,
-        sets: initialSets,
+        sets: prefillSets(exerciseId, 2),
         notes: exerciseNotes[exerciseId] || undefined,
     }]);
     
@@ -438,134 +370,139 @@ export default function WorkoutPage() {
     if (!user || !activeTemplate) return;
     setSaving(true);
 
-    // Belt-and-suspenders: persist any pending notes that may not have committed via blur
-    // (e.g. user taps "Завершить" while a textarea still has focus on iOS)
     try {
-      await Promise.all(
+      // Belt-and-suspenders: persist any pending notes that may not have committed via blur
+      // (e.g. user taps "Завершить" while a textarea still has focus on iOS).
+      // Runs in parallel with the profile fetch (needed for the stats name).
+      const flushNotes = Promise.all(
         exercisesToLog.map(ex => {
           const trimmed = (ex.notes || "").trim();
           if ((exerciseNotes[ex.id] || "") === trimmed) return null;
           return saveExerciseNote(user.uid, ex.id, trimmed);
         }).filter(Boolean) as Promise<void>[]
-      );
-    } catch (e) {
-      console.error("Failed to flush pending notes", e);
-    }
+      ).catch(e => console.error("Failed to flush pending notes", e));
 
-    // Fetch profile first to update stats with correct name
-    let nickname = "User";
-    let photoURL = undefined;
-    try {
-        const profile = await getUserProfile(user.uid);
-        nickname = profile?.displayName || user.email?.split('@')[0] || "User";
-        photoURL = profile?.photoURL;
-    } catch (e) {
+      const fetchProfile = getUserProfile(user.uid).catch(e => {
         console.error("Failed to fetch profile for saving workout", e);
-    }
+        return null;
+      });
 
-    const totalVolume = exercisesToLog.reduce((acc, ex) => {
-      return acc + ex.sets.reduce((sAcc, s) => sAcc + (s.weight * s.reps), 0);
-    }, 0);
+      const [, profile] = await Promise.all([flushNotes, fetchProfile]);
+      const nickname = profile?.displayName || user.email?.split('@')[0] || "User";
+      const photoURL = profile?.photoURL;
 
-    const logs: ExerciseLog[] = exercisesToLog.map(ex => {
-      const log: ExerciseLog = {
-        exerciseId: ex.id,
-        exerciseName: ex.name,
-        sets: ex.sets,
-      };
-      if (ex.notes && ex.notes.trim().length > 0) log.notes = ex.notes.trim();
-      return log;
-    });
+      const totalVolume = exercisesToLog.reduce((acc, ex) => {
+        return acc + ex.sets.reduce((sAcc, s) => sAcc + (s.weight * s.reps), 0);
+      }, 0);
 
-    const workoutDate = new Date(selectedDate);
-    // Preserve current time if today, otherwise set to noon to avoid timezone shifts
-    const now = new Date();
-    if (workoutDate.toDateString() === now.toDateString()) {
-        workoutDate.setHours(now.getHours(), now.getMinutes(), now.getSeconds());
-    } else {
-        workoutDate.setHours(12, 0, 0, 0);
-    }
-    const timestamp = workoutDate.getTime();
-
-    const workoutId = await saveWorkout(user.uid, {
-      id: editingWorkoutId || "",
-      userId: user.uid,
-      date: timestamp,
-      type: activeTemplate.name, // Use name for display in history
-      templateId: activeTemplate.id,
-      exercises: logs,
-      totalVolume
-    }, { displayName: nickname, photoURL });
-
-    // Add or Update Activity Feed
-    try {
-        const feedExercises = exercisesToLog.map(ex => {
-            let bestSetStr = "";
-            let maxW = 0;
-            ex.sets.forEach(s => {
-                if (s.weight > maxW) {
-                    maxW = s.weight;
-                    bestSetStr = `${s.weight}кг x ${s.reps}`;
-                }
-            });
-            // If only bodyweight or 0 weight
-            if (maxW === 0 && ex.sets.length > 0) {
-                    const s = ex.sets[0];
-                    if (s.reps > 0) bestSetStr = `${s.reps} раз`;
-            }
-
-            return {
-                name: ex.name,
-                sets: ex.sets.length,
-                bestSet: bestSetStr,
-                setsDetail: ex.sets.map(s => ({ weight: s.weight, reps: s.reps }))
-            };
-        });
-
-        const feedItem: Omit<import("@/types/db").ActivityFeedItem, 'id'> = {
-            userId: user.uid,
-            workoutId, // Link to workout
-            nickname,
-            templateName: activeTemplate.name,
-            totalVolume,
-            timestamp: timestamp, // Use workout time
-            exercises: feedExercises,
+      const logs: ExerciseLog[] = exercisesToLog.map(ex => {
+        const log: ExerciseLog = {
+          exerciseId: ex.id,
+          exerciseName: ex.name,
+          sets: ex.sets,
         };
-        if (photoURL) feedItem.photoURL = photoURL;
-        await addActivityFeedItem(feedItem);
-    } catch (error) {
-        console.error("Failed to add activity feed item", error);
+        if (ex.notes && ex.notes.trim().length > 0) log.notes = ex.notes.trim();
+        return log;
+      });
+
+      // parseISO treats "yyyy-MM-dd" as local midnight (new Date() would use UTC)
+      const workoutDate = parseISO(selectedDate);
+      // Preserve current time if today, otherwise set to noon to avoid timezone shifts
+      const now = new Date();
+      if (workoutDate.toDateString() === now.toDateString()) {
+          workoutDate.setHours(now.getHours(), now.getMinutes(), now.getSeconds());
+      } else {
+          workoutDate.setHours(12, 0, 0, 0);
+      }
+      const timestamp = workoutDate.getTime();
+
+      const workoutId = await saveWorkout(user.uid, {
+        id: editingWorkoutId || "",
+        userId: user.uid,
+        date: timestamp,
+        type: activeTemplate.name, // Use name for display in history
+        templateId: activeTemplate.id,
+        exercises: logs,
+        totalVolume
+      }, { displayName: nickname, photoURL });
+
+      // Draft is no longer needed — we have the canonical version in DB
+      clearDraft(selectedDate);
+
+      // Add or Update Activity Feed
+      try {
+          const feedExercises = exercisesToLog.map(ex => {
+              let bestSetStr = "";
+              let maxW = 0;
+              ex.sets.forEach(s => {
+                  if (s.weight > maxW) {
+                      maxW = s.weight;
+                      bestSetStr = `${s.weight}кг x ${s.reps}`;
+                  }
+              });
+              // If only bodyweight or 0 weight
+              if (maxW === 0 && ex.sets.length > 0) {
+                      const s = ex.sets[0];
+                      if (s.reps > 0) bestSetStr = `${s.reps} раз`;
+              }
+
+              return {
+                  name: ex.name,
+                  sets: ex.sets.length,
+                  bestSet: bestSetStr,
+                  setsDetail: ex.sets.map(s => ({ weight: s.weight, reps: s.reps }))
+              };
+          });
+
+          const feedItem: Omit<import("@/types/db").ActivityFeedItem, 'id'> = {
+              userId: user.uid,
+              workoutId, // Link to workout
+              nickname,
+              templateName: activeTemplate.name,
+              totalVolume,
+              timestamp: timestamp, // Use workout time
+              exercises: feedExercises,
+          };
+          if (photoURL) feedItem.photoURL = photoURL;
+          await addActivityFeedItem(feedItem);
+      } catch (error) {
+          console.error("Failed to add activity feed item", error);
+      }
+
+      alert("Тренировка сохранена!");
+      // Reload to pick up the saved workout id and fresh latestLogs
+      window.location.reload();
+    } catch (e) {
+      console.error("Failed to save workout", e);
+      alert("Не удалось сохранить тренировку. Черновик сохранён, попробуйте ещё раз.");
+    } finally {
+      setSaving(false);
     }
-
-    // Draft is no longer needed — we have the canonical version in DB
-    clearDraft(selectedDate);
-
-    setSaving(false);
-    // Maybe redirect or show success?
-    alert("Тренировка сохранена!");
-    // Reset or go to history?
-    // If we just saved, we are now "editing" this saved workout effectively.
-    // So we should reload to get the ID if it was new? 
-    // Actually, saveWorkout returns the ID, we could use that.
-    // But page reload is simple. Or just stay here.
-    // Let's reload to ensure consistent state.
-    window.location.reload();
   };
 
   if (loading) return <div className="flex justify-center p-8"><Loader2 className="animate-spin" /></div>;
 
+  if (loadError) {
+    return (
+      <div className="flex flex-col items-center gap-4 p-8 text-center">
+        <p className="text-muted-foreground">Не удалось загрузить данные. Проверьте соединение.</p>
+        <Button variant="outline" onClick={() => window.location.reload()}>Повторить</Button>
+      </div>
+    );
+  }
+
   return (
     <div className="container max-w-md mx-auto p-4 space-y-6 pb-20">
-      <div className="flex items-center justify-between">
-        <div className="relative">
-          <Button variant="ghost" className="h-auto p-0 text-xl font-bold capitalize hover:bg-transparent" onClick={() => setShowDatePicker(!showDatePicker)}>
-             {dateStr || selectedDate} <CalendarIcon className="w-5 h-5 ml-2" />
+      <div className="flex items-center justify-between gap-2">
+        <div className="relative shrink-0">
+          <Button variant="ghost" className="h-auto p-0 text-xl font-bold whitespace-nowrap hover:bg-transparent" onClick={() => setShowDatePicker(!showDatePicker)}>
+             {dateLabel} <CalendarIcon className="w-5 h-5 ml-2" />
           </Button>
           {showDatePicker && (
             <div className="absolute top-full left-0 mt-2 z-50 bg-background border rounded-md shadow-lg p-2">
               <DayPicker
                 mode="single"
-                selected={new Date(selectedDate)}
+                selected={parseISO(selectedDate)}
                 onSelect={handleDateSelect}
                 locale={ru}
                 modifiersClassNames={{
@@ -575,23 +512,21 @@ export default function WorkoutPage() {
             </div>
           )}
         </div>
-        <div className="flex gap-2">
-            <select 
-            className="bg-card border rounded px-2 py-1 text-sm max-w-[150px]"
-            value={selectedTemplateId}
-            onChange={(e) => handleTemplateChange(e.target.value)}
-            >
-            <option value="Rest">Отдых</option>
-            {templates.map(t => (
-                <option key={t.id} value={t.id}>{t.name}</option>
-            ))}
-            </select>
-        </div>
+        <select
+          className="min-w-0 max-w-[160px] truncate bg-card border rounded px-2 py-1 text-sm"
+          value={selectedTemplateId}
+          onChange={(e) => handleTemplateChange(e.target.value)}
+        >
+          <option value="Rest">Отдых</option>
+          {templates.map(t => (
+            <option key={t.id} value={t.id}>{t.name}</option>
+          ))}
+        </select>
       </div>
 
       {isRest ? (
         <div className="flex flex-col items-center justify-center h-64 space-y-4 text-center">
-          <p className="text-muted-foreground">На сегодня запланирован отдых.</p>
+          <p className="text-muted-foreground">На этот день запланирован отдых.</p>
           <p className="text-sm text-muted-foreground">Выберите тренировку сверху, если хотите позаниматься.</p>
         </div>
       ) : (

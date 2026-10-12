@@ -317,9 +317,13 @@ export const saveWorkout = async (userId: string, session: WorkoutSession, userP
   });
 
   const publicStatRef = doc(db, PUBLIC_STATS, userId);
-  
-  // Need to check if this is a new personal best
-  const pStatSnap = await getDoc(publicStatRef);
+
+  // Need to check if this is a new personal best; for updates also need the old
+  // volume to compute the diff. Both reads go in parallel.
+  const [pStatSnap, oldWorkoutSnap] = await Promise.all([
+      getDoc(publicStatRef),
+      isUpdate ? getDoc(workoutRef) : Promise.resolve(null),
+  ]);
   const currentData = pStatSnap.exists() ? pStatSnap.data() as PublicStat : null;
   
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -359,20 +363,15 @@ export const saveWorkout = async (userId: string, session: WorkoutSession, userP
       statUpdate.totalWorkouts = increment(1);
   } else {
       // If update, we must calculate the difference in volume
-      try {
-          const oldWorkoutSnap = await getDoc(workoutRef);
-          if (oldWorkoutSnap.exists()) {
-              const oldWorkout = oldWorkoutSnap.data() as WorkoutSession;
-              const volumeDiff = session.totalVolume - (oldWorkout.totalVolume || 0);
-              if (volumeDiff !== 0) {
-                  statUpdate.totalVolume = increment(volumeDiff);
-              }
-          } else {
-              // Should not happen if isUpdate is true, but fallback
-              statUpdate.totalVolume = increment(session.totalVolume);
+      if (oldWorkoutSnap?.exists()) {
+          const oldWorkout = oldWorkoutSnap.data() as WorkoutSession;
+          const volumeDiff = session.totalVolume - (oldWorkout.totalVolume || 0);
+          if (volumeDiff !== 0) {
+              statUpdate.totalVolume = increment(volumeDiff);
           }
-      } catch (e) {
-          console.error("Error calculating volume difference", e);
+      } else {
+          // Should not happen if isUpdate is true, but fallback
+          statUpdate.totalVolume = increment(session.totalVolume);
       }
   }
   
@@ -399,6 +398,18 @@ export const getLastSession = async (userId: string, exerciseId: string): Promis
     return snapshot.data() as { sets: import("@/types/db").WorkoutSet[] }; 
   }
   return null;
+};
+
+// All latest logs in one query: { [exerciseId]: sets }. Used to prefill sets
+// without a separate round trip per exercise.
+export const getLatestLogs = async (userId: string): Promise<Record<string, import("@/types/db").WorkoutSet[]>> => {
+  const snapshot = await getDocs(collection(db, USERS, userId, "latestLogs"));
+  const result: Record<string, import("@/types/db").WorkoutSet[]> = {};
+  snapshot.docs.forEach(d => {
+    const data = d.data() as { sets?: import("@/types/db").WorkoutSet[] };
+    if (data.sets && data.sets.length > 0) result[d.id] = data.sets;
+  });
+  return result;
 };
 
 export const getWorkoutHistory = async (userId: string): Promise<WorkoutSession[]> => {
